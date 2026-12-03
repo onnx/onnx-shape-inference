@@ -10,6 +10,7 @@ import numpy as np
 import onnx_ir as ir
 import parameterized
 
+from onnx_shape_inference import _registry
 from onnx_shape_inference._ops._testing import (
     const_value,
     run_shape_inference_with_values,
@@ -20,11 +21,14 @@ FLOAT = ir.DataType.FLOAT
 
 
 class WindowTest(unittest.TestCase):
+    def test_hamming_version_boundaries(self):
+        self.assertEqual(_registry.registry.version_boundaries("", "HammingWindow"), (17, 29))
+
     @parameterized.parameterized.expand(
         [
             ("legacy", 17, {}, 1, ir.DataType.FLOAT),
             ("before_revision", 28, {}, 0, ir.DataType.DOUBLE),
-            ("new_defaults", 29, {}, 1, ir.DataType.FLOAT),
+            ("new_defaults", 29, {}, 1, None),
             ("new_symmetric", 29, {}, 0, ir.DataType.FLOAT16),
             ("new_alpha", 29, {"alpha": 0.75}, 1, ir.DataType.DOUBLE),
             ("new_beta", 29, {"beta": 0.25}, 0, ir.DataType.INT32),
@@ -37,7 +41,8 @@ class WindowTest(unittest.TestCase):
             name: ir.AttrFloat32(name, value) for name, value in coefficients.items()
         }
         attributes["periodic"] = ir.AttrInt64("periodic", periodic)
-        attributes["output_datatype"] = ir.AttrInt64("output_datatype", output_dtype)
+        if output_dtype is not None:
+            attributes["output_datatype"] = ir.AttrInt64("output_datatype", output_dtype)
         for size_dtype in (np.int32, np.int64):
             with self.subTest(size_dtype=size_dtype):
                 size = const_value(np.array(10, dtype=size_dtype), dtype=size_dtype)
@@ -45,7 +50,7 @@ class WindowTest(unittest.TestCase):
                 actual = run_shape_inference_with_values(
                     "", "HammingWindow", [size], attributes, opset_version=version
                 )
-                self.assertEqual(actual, [ts(output_dtype, [10])])
+                self.assertEqual(actual, [ts(output_dtype or FLOAT, [10])])
 
     @parameterized.parameterized.expand([("scalar", []), ("unknown_rank", None)])
     def test_hamming_v29_dynamic_size(self, _name, shape):
