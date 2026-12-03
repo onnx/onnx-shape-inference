@@ -16,12 +16,15 @@ _reg = _registry.registry.register
 
 
 @_reg("", "BlackmanWindow", since_version=17)
+@_reg("", "HammingWindow", since_version=29)
 @_reg("", "HammingWindow", since_version=17)
 @_reg("", "HannWindow", since_version=17)
 def infer_window(ctx: _context.ShapeInferenceContext, node: ir.Node) -> None:
     """Infer shape and dtype for BlackmanWindow, HammingWindow, HannWindow.
 
     Output is a 1-D tensor whose length equals the scalar ``size`` input.
+    HammingWindow-29's alpha/beta coefficients only affect values, so both
+    HammingWindow revisions share this shape and dtype rule.
     """
     (size,) = _context.check_inputs(node, "size")
 

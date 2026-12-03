@@ -1,5 +1,17 @@
 # Released operator support
 
+## HammingWindow opset 29 (2026-12-03)
+
+[onnx/onnx#8874](https://github.com/onnx/onnx/pull/8874) adds optional FLOAT
+`alpha` and `beta` attributes, defaulting to `0.54` and `0.46` instead of the
+fixed `25/46` and `21/46` coefficients in version 17. Both revisions share
+the existing window inference helper: a constant scalar INT32/INT64 `size`
+gives shape `[size]`, otherwise the output has one fresh symbolic dimension.
+`output_datatype` selects the output dtype (default FLOAT); `periodic`,
+`alpha`, and `beta` do not affect shape or dtype. Version 29 is explicitly
+registered, and version 17 remains supported. No numerical window evaluation
+or installed opset-29 schema is required.
+
 ## LinearAttention opset 29 (2026-11-16)
 
 The follow-up [onnx/onnx#8693](https://github.com/onnx/onnx/pull/8693)
