@@ -16,7 +16,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 keywords = []
 authors = [
-  { name = "Justin Chu", email = "justinchuby@users.noreply.github.com" },
+  {name = "ONNX Contributors", email = "onnx-technical-discuss@lists.lfaidata.foundation"},
 ]
 classifiers = [
   "Development Status :: 4 - Beta",
