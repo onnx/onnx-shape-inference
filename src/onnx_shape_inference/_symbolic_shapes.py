@@ -12,6 +12,7 @@ from collections.abc import Callable
 
 import onnx_ir as ir
 import sympy
+from onnx_ir import _symbolic_shapes as _ir_symbolic_shapes
 
 __all__ = [
     "parse_symbolic_expression",
@@ -28,10 +29,24 @@ ALLOWED_FUNCTIONS: dict[str, Callable[..., sympy.Expr]] = {
     "min": sympy.Min,
     "Min": sympy.Min,
     "floor": sympy.floor,
+    "ceil": sympy.ceiling,
+    "ceiling": sympy.ceiling,
+    "abs": sympy.Abs,
+    "Abs": sympy.Abs,
+    "sign": sympy.sign,
     "sqrt": sympy.sqrt,
     "mod": sympy.Mod,
     "Mod": sympy.Mod,
 }
+
+# SymbolicDim arithmetic reparses dimension strings using onnx-ir's own parser.
+# Released onnx-ir versions (including 1.1.0) lack some functions that SymPy
+# itself emits: ceiling from ceil/floor, Abs from sqrt, and sign from trunc.
+# Keep both safe allowlists compatible, including after model deserialization.
+# onnx-ir has no public function-registration API; preserve any existing entries
+# so an upstream implementation takes precedence when it adds these functions.
+for _name, _function in ALLOWED_FUNCTIONS.items():
+    _ir_symbolic_shapes._ALLOWED_FUNCTIONS.setdefault(_name, _function)
 
 
 class _ExpressionTokenizer:
@@ -117,7 +132,8 @@ class _ExpressionParser:
 
     Supports:
         - Basic arithmetic: +, -, *, /, //, %, **
-        - Functions: max(), min(), floor(), sqrt()
+        - Functions: max()/Max(), min()/Min(), floor(), ceil()/ceiling(),
+          abs()/Abs(), sign(), sqrt(), mod()/Mod()
         - Symbolic variables (identifiers)
         - Integer literals
         - Parentheses for grouping
@@ -295,7 +311,8 @@ def parse_symbolic_expression(value: str) -> sympy.Expr:
 
     Supports:
         - Basic arithmetic: +, -, *, /, //, %, **
-        - Functions: max(), min(), floor(), sqrt()
+        - Functions: max()/Max(), min()/Min(), floor(), ceil()/ceiling(),
+          abs()/Abs(), sign(), sqrt(), mod()/Mod()
         - Symbolic variables (identifiers)
         - Integer literals
         - Parentheses for grouping

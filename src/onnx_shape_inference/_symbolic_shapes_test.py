@@ -223,6 +223,40 @@ class ShapeEvaluateTest(unittest.TestCase):
 class ParseSymbolicExpressionTest(unittest.TestCase):
     """Tests for the parse_symbolic_expression function."""
 
+    @parameterized.parameterized.expand(
+        [
+            ("ceiling(_d7/2)", "ceiling(_d7/2)"),
+            ("ceil(n/2)", "ceiling(n/2)"),
+            ("ceiling(5/2)", "3"),
+            ("ceiling(-5/2)", "-2"),
+            ("Abs(a-b)", "Abs(a - b)"),
+            ("abs(a-b)", "Abs(a - b)"),
+            ("sign(a-b)", "sign(a - b)"),
+            ("Max(ceiling(n/2), Abs(a-b))", "Max(Abs(a - b), ceiling(n/2))"),
+        ]
+    )
+    def test_rounding_and_absolute_value_functions(self, text, expected):
+        expr = parse_symbolic_expression(text)
+        self.assertEqual(str(expr), expected)
+        self.assertEqual(str(ir.SymbolicDim(text) + 1), str(expr + 1))
+
+    @parameterized.parameterized.expand(
+        [
+            ("ceiling", lambda n, m: math.ceil(n / 2)),
+            ("absolute_value", lambda n, m: ir.SymbolicDim("sqrt((n-m)**2)") + 0),
+            ("truncation", lambda n, m: math.trunc((n - m) / 2)),
+        ]
+    )
+    def test_ir_generated_expression_round_trip(self, _name, make_dim):
+        n = ir.SymbolicDim("n")
+        m = ir.SymbolicDim("m")
+        dim = make_dim(n, m)
+        expr = parse_symbolic_expression(str(dim))
+        # Reconstruct from text to discard the IR's cached SymPy expression.
+        reloaded = ir.SymbolicDim(str(dim))
+        self.assertEqual(str(reloaded + 1), str(expr + 1))
+        self.assertEqual(dim_to_expr(expr_to_dim(expr)), expr)
+
     def test_simple_identifier(self):
         """Test parsing a simple identifier."""
         result = parse_symbolic_expression("batch")
@@ -630,6 +664,9 @@ class SimplifyExpressionTest(unittest.TestCase):
             # removed by an outer factor.
             ("scaled_floor_c2", "2*floor(c/2)", True, "c"),
             ("scaled_floor_c3", "3*floor(c/3)", True, "c"),
+            ("scaled_ceiling", "2*ceiling(c/2)", True, "c"),
+            ("standalone_ceiling", "ceiling(c/2)", True, "ceiling(c/2)"),
+            ("default_keeps_ceiling", "2*ceiling(c/2)", False, "2*ceiling(c/2)"),
             # Outer factor larger than divisor: remainder kept symbolic.
             ("scaled_floor_remainder", "16*floor(V/8)", True, "2*V"),
             # A standalone floor must be preserved: the rounding is real.
@@ -659,8 +696,7 @@ class SimplifyExpressionTest(unittest.TestCase):
         self.assertEqual(str(simplify_expression(expr, assume_divisible=True)), "c")
 
     def test_cancels_scaled_ceiling_expr(self):
-        # ceil is written as -floor(-x) in dim strings, but the canonicalizer
-        # also handles a genuine sympy.ceiling under divisibility.
+        # The canonicalizer also accepts an already-parsed ceiling expression.
         c = sympy.Symbol("c", integer=True, positive=True)
         self.assertEqual(
             simplify_expression(2 * sympy.ceiling(c / 2), assume_divisible=True), c

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 
 import numpy as np
@@ -68,6 +69,48 @@ class InferSymbolicShapesTest(unittest.TestCase):
 
         self.assertEqual(sigmoid_node.outputs[0].shape, ir.Shape([4, 5]))
         self.assertEqual(sigmoid_node.outputs[0].dtype, ir.DataType.FLOAT)
+
+    def test_ceiling_dimensions_survive_inference_and_serialization(self):
+        # Ceil-mode pooling produces ceiling(_d0/2), as in OnnxSlim issue #291.
+        x = ir.Value(
+            name="x", type=ir.TensorType(ir.DataType.FLOAT), shape=ir.Shape([1, 2, None])
+        )
+        pool = ir.Node(
+            "",
+            "MaxPool",
+            [x],
+            attributes=[
+                ir.AttrInt64s("kernel_shape", [2]),
+                ir.AttrInt64s("strides", [2]),
+                ir.AttrInt64("ceil_mode", 1),
+            ],
+            num_outputs=1,
+        )
+        flatten = ir.Node("", "Flatten", pool.outputs, num_outputs=1)
+        shape = ir.Node("", "Shape", flatten.outputs, num_outputs=1)
+        graph = ir.Graph(
+            [x],
+            [flatten.outputs[0], shape.outputs[0]],
+            nodes=[pool, flatten, shape],
+            opset_imports={"": 21},
+        )
+        model = self._make_model(graph)
+        _engine.infer_symbolic_shapes(model)
+
+        expected_shape = ir.Shape([1, "2*ceiling(_d0/2)"])
+        self.assertEqual(flatten.outputs[0].shape, expected_shape)
+        self.assertEqual(
+            json.loads(shape.outputs[0].metadata_props[_context.SYM_DATA_KEY]),
+            [1, "2*ceiling(_d0/2)"],
+        )
+
+        reloaded = ir.serde.deserialize_model(ir.serde.serialize_model(model))
+        # Exercise onnx-ir's parser with a fresh dimension, without a cached expr.
+        dim = reloaded.graph.outputs[0].shape[1]
+        self.assertEqual((dim + 1).evaluate({"_d0": 5}), 7)
+        self.assertEqual(dim.evaluate({"_d0": 6}), 6)
+        _engine.infer_symbolic_shapes(reloaded)
+        self.assertEqual(reloaded.graph.outputs[0].shape, expected_shape)
 
     def test_unregistered_op_is_skipped(self):
         """Nodes with no registered inference function are skipped gracefully."""
