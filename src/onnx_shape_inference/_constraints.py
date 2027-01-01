@@ -151,7 +151,9 @@ def _reduce_common_factor(a: sympy.Expr, b: sympy.Expr) -> tuple[sympy.Expr, sym
 
     The reduction is truth-preserving: ``a == b`` with ``g = gcd(a, b) > 0``
     implies ``a/g == b/g``.  ``floor(...)`` terms are treated as opaque
-    generators, so only whole monomial factors are cancelled.
+    generators, so only whole monomial factors are cancelled. Use rational
+    cancellation rather than general simplification to preserve rounding and
+    avoid introducing ``Piecewise`` expressions from ``sign``/``Abs`` terms.
     """
     if a == b:
         return a, b
@@ -161,8 +163,8 @@ def _reduce_common_factor(a: sympy.Expr, b: sympy.Expr) -> tuple[sympy.Expr, sym
         return a, b
     if g is None or g == 1 or g == 0:
         return a, b
-    reduced_a = sympy.simplify(a / g)
-    reduced_b = sympy.simplify(b / g)
+    reduced_a = sympy.cancel(a / g)
+    reduced_b = sympy.cancel(b / g)
     if reduced_a.has(sympy.zoo, sympy.nan, sympy.oo) or reduced_b.has(
         sympy.zoo, sympy.nan, sympy.oo
     ):

@@ -80,9 +80,47 @@ integer arithmetic. Importing this package also registers missing functions in
 `onnx-ir`'s expression parser so dimensions remain usable in IR arithmetic after
 serialization and reloading. Existing `onnx-ir` function registrations are preserved.
 
+For models with known runtime limits, pass inclusive bounds on symbolic dimension
+names. For example, a batch bound can prove that narrowing a shape tensor from
+INT64 to INT32 preserves its symbolic batch value:
+
+```python
+infer_symbolic_shapes(model, symbolic_dim_bounds={"batch": (0, 1024)})
+```
+
+Bounds are caller preconditions: runtime inputs must satisfy them. They preserve
+dynamic dimensions and do not fix the batch to one value. Without a sufficient
+bound, narrowing casts retain known elements that fit and use fresh symbols for
+unbounded or overflowing elements.
+
+To pass inferred constants to an optimizer that operates on serialized ONNX,
+enable the optional graph transformation:
+
+```python
+infer_symbolic_shapes(
+    model,
+    symbolic_dim_bounds={"batch": (0, 1024)},
+    materialize_constants=True,
+)
+```
+
+This redirects uses of small, proven integer shape values to initializers,
+including graph outputs while preserving their names. Unused producer nodes
+remain for the optimizer to clean up. Only facts computed by the current run
+are materialized; existing JSON metadata is not trusted as proof. The default
+keeps the graph structure unchanged. This bridge is useful for partial shape
+programs such as `Shape → Cast → Split`, where one Split output can be constant
+even though the complete Shape tensor depends on a dynamic batch.
+See the [BirdNET reproduction](docs/birdnet.md) for the measured comparison and
+an OnnxSlim integration example.
+
 ### Use with onnxscript optimizer
 
 You can run symbolic shape inference on the model to help the optimizer discover more optimization opportunities.
+Pass the same in-memory IR model directly to ONNX Script so it can read the
+inferred `const_value` annotations. This path uses the default
+`materialize_constants=False`. A protobuf round trip retains the JSON metadata,
+but loses transient `const_value` annotations on intermediate values.
 
 ```py
 import onnx_shape_inference

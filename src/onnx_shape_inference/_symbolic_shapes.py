@@ -8,7 +8,7 @@ dimension expressions without using eval().
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import onnx_ir as ir
 import sympy
@@ -19,6 +19,7 @@ __all__ = [
     "simplify_expression",
     "dim_to_expr",
     "expr_to_dim",
+    "expression_bounds",
     "ALLOWED_FUNCTIONS",
 ]
 
@@ -440,3 +441,50 @@ def expr_to_dim(expr: sympy.Expr) -> int | ir.SymbolicDim:
     if expr.is_Integer:
         return int(expr)
     return ir.SymbolicDim(str(expr))
+
+
+def expression_bounds(
+    expr: sympy.Expr, bounds: Mapping[str, tuple[int, int]]
+) -> tuple[sympy.Expr, sympy.Expr] | None:
+    """Conservatively bound arithmetic using caller-supplied symbol intervals.
+
+    Unsupported expressions and division by an interval containing zero return
+    ``None``. Bounds are inclusive and do not assume symbols are strictly positive.
+    """
+    if expr.is_Rational:
+        return expr, expr
+    if expr.is_Symbol:
+        interval = bounds.get(str(expr))
+        return tuple(map(sympy.Integer, interval)) if interval is not None else None
+    intervals = [expression_bounds(arg, bounds) for arg in expr.args]
+    if not intervals or any(interval is None for interval in intervals):
+        return None
+    known = [interval for interval in intervals if interval is not None]
+    if expr.is_Add:
+        return sum(lo for lo, _ in known), sum(hi for _, hi in known)
+    if expr.is_Mul:
+        lo = hi = sympy.Integer(1)
+        for arg_lo, arg_hi in known:
+            products = (lo * arg_lo, lo * arg_hi, hi * arg_lo, hi * arg_hi)
+            lo, hi = min(products), max(products)
+        return lo, hi
+    if expr.is_Pow and expr.exp.is_Integer:
+        lo, hi = known[0]
+        exponent = int(expr.exp)
+        if exponent > 64:
+            return None
+        if exponent < 0:
+            if lo <= 0 <= hi:
+                return None
+            if exponent != -1:
+                return None
+        values = [lo**exponent, hi**exponent]
+        if exponent > 0 and exponent % 2 == 0 and lo <= 0 <= hi:
+            values.append(sympy.Integer(0))
+        return min(values), max(values)
+    if expr.func in (sympy.floor, sympy.ceiling, sympy.Min, sympy.Max):
+        return (
+            expr.func(*(lo for lo, _ in known)),
+            expr.func(*(hi for _, hi in known)),
+        )
+    return None

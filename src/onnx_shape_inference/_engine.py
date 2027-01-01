@@ -34,6 +34,8 @@ def infer_symbolic_shapes(
     policy: _context.ShapeMergePolicy = "refine",
     warn_on_missing: bool = True,
     adopt_declared_symbols: bool = True,
+    symbolic_dim_bounds: Mapping[str, tuple[int, int]] | None = None,
+    materialize_constants: bool = False,
 ) -> ir.Model:
     """Perform symbolic shape inference on the model.
 
@@ -53,6 +55,16 @@ def infer_symbolic_shapes(
             names wherever an equality was discovered (see
             :mod:`onnx_shape_inference._constraints`).  Set to ``False`` to keep
             the raw engine-generated symbols.
+        symbolic_dim_bounds: Inclusive non-negative ranges for named dimensions,
+            e.g. ``{"batch": (0, 1024)}``. The caller must ensure runtime inputs
+            satisfy these preconditions. Used to prove shape-value casts lossless;
+            they do not specialize a dynamic dimension to a concrete size.
+        materialize_constants: If ``True``, expose small constants computed by
+            shape-data propagation as initializers and redirect their uses. This
+            opt-in graph transformation lets downstream protobuf optimizers fold
+            computations that depend on partially known shape tensors. Original
+            graph output names are preserved; unused producers are left for the
+            downstream optimizer to remove. Defaults to metadata-only inference.
 
     Returns:
         The same *model* object, with shapes updated in place.
@@ -70,6 +82,8 @@ def infer_symbolic_shapes(
         policy=policy,
         warn_on_missing=warn_on_missing,
         adopt_declared_symbols=adopt_declared_symbols,
+        symbolic_dim_bounds=symbolic_dim_bounds,
+        materialize_constants=materialize_constants,
     )
     return model
 
@@ -80,11 +94,15 @@ def _infer_symbolic_shapes(
     policy: _context.ShapeMergePolicy = "refine",
     warn_on_missing: bool = True,
     adopt_declared_symbols: bool = True,
+    symbolic_dim_bounds: Mapping[str, tuple[int, int]] | None = None,
+    materialize_constants: bool = False,
 ) -> bool:
     """Core implementation that returns whether the model was modified."""
     _registry.registry.collect()
 
-    ctx = _context.ShapeInferenceContext(model.opset_imports, policy=policy)
+    ctx = _context.ShapeInferenceContext(
+        model.opset_imports, policy=policy, symbolic_dim_bounds=symbolic_dim_bounds
+    )
     # Reserve every symbol name already present in the model so that anonymous
     # dims minted during inference can never collide with an author-declared
     # symbol (and thus never be mistaken for one by the anchor/constraint pass).
@@ -116,6 +134,59 @@ def _infer_symbolic_shapes(
         if _constraints.propagate_symbolic_constraints(ctx, model.graph):
             modified = True
 
+    if materialize_constants and _materialize_shape_constants(model, ctx):
+        modified = True
+
+    return modified
+
+
+def _materialize_shape_constants(model: ir.Model, ctx: _context.ShapeInferenceContext) -> bool:
+    """Expose only constants proven by this inference run to graph consumers."""
+    modified = False
+    graphs = {id(model.graph): model.graph}
+    for node in model.graph.all_nodes():
+        if node.graph is not None:
+            graphs[id(node.graph)] = node.graph
+    used_names = {
+        value.name
+        for graph in graphs.values()
+        for value in (
+            *graph.inputs,
+            *graph.initializers.values(),
+            *(out for node in graph for out in node.outputs),
+        )
+    }
+    index = 0
+    for value, data in ctx._symbolic_values.items():
+        producer = value.producer()
+        if (
+            producer is None
+            or producer.graph is None
+            or id(producer.graph) not in graphs
+            or (producer.op_type == "Constant" and not producer.domain)
+            or value.dtype is None
+            or not value.dtype.is_integer()
+            or value.shape is None
+            or len(value.shape) > 1
+            or not all(isinstance(item, int) for item in data)
+            or (not value.uses() and not value.is_graph_output())
+        ):
+            continue
+        if (not value.shape and len(data) != 1) or (
+            value.shape and value.shape[0] != len(data)
+        ):
+            continue
+        name = value.name
+        while (computed_name := f"_inferred_constant_source_{index}") in used_names:
+            index += 1
+        used_names.add(computed_name)
+        value.name = computed_name
+        tensor = ir.tensor(data if value.shape else data[0], dtype=value.dtype, name=name)
+        constant = ir.Value(name=name, type=value.type, shape=value.shape, const_value=tensor)
+        constant.metadata_props.update(value.metadata_props)
+        value.replace_all_uses_with(constant, replace_graph_outputs=True)
+        producer.graph.register_initializer(constant)
+        modified = True
     return modified
 
 
