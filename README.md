@@ -74,6 +74,12 @@ model = infer_symbolic_shapes(model)
 model = infer_symbolic_shapes(model, policy="strict")
 ```
 
+Symbolic dimension expressions support `max`/`Max`, `min`/`Min`, `floor`,
+`ceil`/`ceiling`, `abs`/`Abs`, `sign`, `sqrt`, and `mod`/`Mod`, together with
+integer arithmetic. Importing this package also registers missing functions in
+`onnx-ir`'s expression parser so dimensions remain usable in IR arithmetic after
+serialization and reloading. Existing `onnx-ir` function registrations are preserved.
+
 ### Use with onnxscript optimizer
 
 You can run symbolic shape inference on the model to help the optimizer discover more optimization opportunities.
