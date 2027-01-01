@@ -58,10 +58,63 @@ class CastDataPropagationTest(unittest.TestCase):
         out = self._cast(ctx, data, target, like=like)
         self.assertEqual(out.dtype, target)
         self.assertEqual(out.shape, data.shape)
-        self.assertEqual(ctx.get_symbolic_value(out), values if safe else None)
-        if not safe:
+        propagated = ctx.get_symbolic_value(out)
+        if safe:
+            self.assertEqual(propagated, values)
+        elif source.is_integer() and target.is_integer():
+            # An unbounded symbolic lane may overflow, but the concrete lane fits.
+            self.assertIsNotNone(propagated)
+            self.assertNotEqual(propagated[0], values[0])
+            self.assertEqual(propagated[1], 3)
+        else:
+            self.assertIsNone(propagated)
             self.assertNotIn(_context.SYM_DATA_KEY, out.metadata_props)
             self.assertIsNone(out.const_value)
+
+    @parameterized.parameterized.expand(
+        [
+            (f"{name}_{like}", expression, interval, target, safe, like)
+            for name, expression, interval, target, safe in [
+                ("int32_boundary", "N", (0, 2**31 - 1), ir.DataType.INT32, True),
+                ("int32_overflow", "N", (0, 2**31), ir.DataType.INT32, False),
+                ("unsigned", "N", (0, 255), ir.DataType.UINT8, True),
+                ("unsigned_overflow", "N", (0, 256), ir.DataType.UINT8, False),
+                ("affine_boundary", "2*N+1", (0, 63), ir.DataType.INT8, True),
+                ("affine_overflow", "2*N+1", (0, 64), ir.DataType.INT8, False),
+                ("negative_expression", "N-1", (0, 10), ir.DataType.UINT8, False),
+            ]
+            for like in (False, True)
+        ]
+    )
+    def test_bounds_prove_symbolic_cast_preserves_values(
+        self, _name, expression, interval, target, safe, like
+    ):
+        ctx = _context.ShapeInferenceContext(symbolic_dim_bounds={"N": interval})
+        data = ir.Value(type=ir.TensorType(ir.DataType.INT64), shape=ir.Shape([2]))
+        values = [ir.SymbolicDim(expression), 3]
+        ctx.set_symbolic_value(data, values)
+        out = self._cast(ctx, data, target, like=like)
+        propagated = ctx.get_symbolic_value(out)
+        self.assertIsNotNone(propagated)
+        self.assertEqual(propagated[1], 3)
+        if safe:
+            self.assertEqual(propagated, values)
+        else:
+            self.assertNotEqual(propagated[0], values[0])
+        self.assertIsNone(out.const_value)
+
+    def test_partial_narrowing_does_not_reuse_an_overflowing_concrete_lane(self):
+        ctx = _context.ShapeInferenceContext()
+        data = ir.Value(type=ir.TensorType(ir.DataType.INT64), shape=ir.Shape([3]))
+        ctx.set_symbolic_value(data, [ir.SymbolicDim("N"), 144000, 2**40])
+        out = self._cast(ctx, data, ir.DataType.INT32)
+        values = ctx.get_symbolic_value(out)
+        self.assertIsNotNone(values)
+        self.assertEqual(values[1], 144000)
+        self.assertIsInstance(values[0], ir.SymbolicDim)
+        self.assertIsInstance(values[2], ir.SymbolicDim)
+        self.assertNotEqual(values[0], values[2])
+        self.assertIsNone(out.const_value)
 
     @parameterized.parameterized.expand(
         [

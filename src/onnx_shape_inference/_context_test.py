@@ -12,6 +12,51 @@ import parameterized
 from onnx_shape_inference._context import ShapeInferenceContext
 
 
+class SymbolicDimBoundsTest(unittest.TestCase):
+    @parameterized.parameterized.expand(
+        [
+            ("constant", 3, (3, 3)),
+            ("symbol", "N", (0, 8)),
+            ("affine", "2*N-3", (-3, 13)),
+            ("negative_scale", "-2*N+3", (-13, 3)),
+            ("floor", "floor(N/3)", (0, 2)),
+            ("ceiling", "ceiling(N/3)", (0, 3)),
+            ("square", "(N-3)**2", (0, 25)),
+            ("min", "Min(N, 5)", (0, 5)),
+            ("max", "Max(N, 5)", (5, 8)),
+            ("unknown_symbol", "M", None),
+            ("division_crossing_zero", "1/(N-3)", None),
+            ("unsupported_function", "sign(N-3)", None),
+            ("unknown_dim", None, None),
+        ]
+    )
+    def test_expression_bounds(self, _name, value, expected):
+        ctx = ShapeInferenceContext(symbolic_dim_bounds={"N": (0, 8)})
+        dim = value if isinstance(value, int) else ir.SymbolicDim(value)
+        self.assertEqual(ctx.get_dim_bounds(dim), expected)
+
+    @parameterized.parameterized.expand(
+        [("reversed", (4, 3)), ("negative", (-1, 4)), ("float", (0, 1.5))]
+    )
+    def test_invalid_bounds_rejected(self, _name, interval):
+        with self.assertRaises(ValueError):
+            ShapeInferenceContext(symbolic_dim_bounds={"N": interval})
+
+    def test_bound_must_name_one_symbol(self):
+        with self.assertRaises(ValueError):
+            ShapeInferenceContext(symbolic_dim_bounds={"N+M": (0, 8)})
+
+    def test_child_inherits_bounds_and_caller_mutation_does_not_change_them(self):
+        bounds = {"N": (0, 8)}
+        ctx = ShapeInferenceContext(symbolic_dim_bounds=bounds)
+        bounds["N"] = (0, 1000)
+        self.assertEqual(ctx.create_child().get_dim_bounds(ir.SymbolicDim("N")), (0, 8))
+
+    def test_bounds_reserve_names_against_anonymous_allocation(self):
+        ctx = ShapeInferenceContext(symbolic_dim_bounds={"_d0": (0, 8)})
+        self.assertNotEqual(ctx.new_symbolic_dim().value, "_d0")
+
+
 class ShapeMergePolicyTest(unittest.TestCase):
     """Tests for ShapeMergePolicy in context."""
 

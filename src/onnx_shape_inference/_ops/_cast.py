@@ -21,7 +21,7 @@ def _propagate_integer_values(
     output: ir.Value,
     output_dtype: ir.DataType | None,
 ) -> None:
-    """Keep shape-tensor data only when the cast provably preserves its values."""
+    """Preserve each shape-tensor element whose cast is provably lossless."""
     input_dtype = data.dtype
     if (
         input_dtype is None
@@ -45,13 +45,24 @@ def _propagate_integer_values(
     source_min, source_max = bounds(input_dtype)
     target_min, target_max = bounds(output_dtype)
     # Symbolic integers may take any value representable by the input dtype.
-    # Concrete values permit a narrower conversion when each value still fits.
-    if (target_min <= source_min and source_max <= target_max) or all(
-        isinstance(value, int) and target_min <= value <= target_max for value in values
-    ):
+    if target_min <= source_min and source_max <= target_max:
         ctx.set_symbolic_value(output, values)
-    else:
+        return
+    # Narrowing one lane must not discard other lanes whose values still fit
+    # (e.g. Shape(x) == [batch, 144000] cast from INT64 to INT32). Do not equate
+    # an overflowing or unbounded lane with its pre-cast value.
+    intervals = [ctx.get_dim_bounds(value) for value in values]
+    preserved = [
+        interval is not None and target_min <= interval[0] and interval[1] <= target_max
+        for interval in intervals
+    ]
+    if not any(preserved) and values:
         ctx.clear_symbolic_value(output)
+        return
+    ctx.set_symbolic_value(
+        output,
+        [value if keep else ctx.new_symbolic_dim() for value, keep in zip(values, preserved)],
+    )
 
 
 @_registry.registry.register("", "Cast", since_version=1)

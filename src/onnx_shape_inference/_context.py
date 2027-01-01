@@ -326,6 +326,7 @@ class ShapeInferenceContext:
         resolved_attrs: dict[str, ir.Attr] | None = None,
         *,
         allocator: _SymbolAllocator | None = None,
+        symbolic_dim_bounds: Mapping[str, tuple[int, int]] | None = None,
     ) -> None:
         """Initialize the shape inference context.
 
@@ -343,6 +344,8 @@ class ShapeInferenceContext:
                 :class:`_SymbolAllocator`; child contexts for function bodies pass
                 the parent's allocator (via :meth:`create_child`) so reserved and
                 generated names are shared across the whole context tree.
+            symbolic_dim_bounds: Inclusive non-negative bounds on named dimensions.
+                These are caller preconditions, not runtime checks.
         """
         self.opset_imports: Mapping[str, int] = opset_imports or {"": 1}
         self.policy = policy
@@ -354,6 +357,20 @@ class ShapeInferenceContext:
         # reference with any child context, so names stay globally unique and the
         # reserved/generated sets propagate both ways across parent and children.
         self._allocator: _SymbolAllocator = allocator or _SymbolAllocator()
+        self._dim_bounds: dict[str, tuple[int, int]] = {}
+        for name, interval in (symbolic_dim_bounds or {}).items():
+            if not _symbolic_shapes.parse_symbolic_expression(name).is_Symbol:
+                raise ValueError(f"Dimension bound must name a single symbol: {name!r}")
+            if (
+                len(interval) != 2
+                or any(type(endpoint) is not int for endpoint in interval)
+                or not 0 <= interval[0] <= interval[1]
+            ):
+                raise ValueError(
+                    f"Invalid inclusive dimension bounds for {name!r}: {interval}"
+                )
+            self._dim_bounds[name] = tuple(interval)
+        self._allocator.reserved.update(self._dim_bounds)
         # Partial data propagation: symbolic element values keyed by ir.Value
         self._symbolic_values: dict[ir.Value, list[int | ir.SymbolicDim]] = {}
         self._propagated_constants: dict[ir.Value, ir.TensorProtocol] = {}
@@ -435,7 +452,18 @@ class ShapeInferenceContext:
             policy=self.policy,
             resolved_attrs=resolved_attrs,
             allocator=self._allocator,
+            symbolic_dim_bounds=self._dim_bounds,
         )
+
+    def get_dim_bounds(self, dim: int | ir.SymbolicDim) -> tuple[int, int] | None:
+        """Return proven inclusive integer bounds, or ``None`` if not bounded."""
+        expr = _symbolic_shapes.dim_to_expr(dim)
+        if expr is None:
+            return None
+        interval = _symbolic_shapes.expression_bounds(expr, self._dim_bounds)
+        if interval is None or not all(endpoint.is_Integer for endpoint in interval):
+            return None
+        return int(interval[0]), int(interval[1])
 
     @property
     def opset(self) -> int:

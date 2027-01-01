@@ -83,6 +83,9 @@ class ReduceCommonFactorTest(unittest.TestCase):
             ),
             # Plain scalar common factor cancels.
             ("scaled", "2*x", "2*y", "x", "y"),
+            ("polynomial_factor", "(x+1)*(a+b)", "(x+1)*c", "a+b", "c"),
+            ("floor_kept", "p*floor(n/2)", "p*k", "floor(n/2)", "k"),
+            ("ceiling_kept", "p*ceiling(n/2)", "p*k", "ceiling(n/2)", "k"),
             # Coprime sides are left as-is.
             ("coprime", "x", "y", "x", "y"),
             # Higher-order grouped width: 16*floor(V/8) stays symbolic.
@@ -101,6 +104,29 @@ class ReduceCommonFactorTest(unittest.TestCase):
         red_a, red_b = _constraints._reduce_common_factor(a_expr, b_expr)
         self.assertEqual(red_a, _symbolic_shapes.parse_symbolic_expression(exp_a))
         self.assertEqual(red_b, _symbolic_shapes.parse_symbolic_expression(exp_b))
+
+    @parameterized.parameterized.expand([("left", False), ("right", True)])
+    def test_truncated_dimension_remains_parseable(self, _name, swap_sides):
+        # General simplify rewrites this truncation into Piecewise, whose
+        # conditions cannot be read back by the symbolic dimension parser.
+        trunc = _symbolic_shapes.parse_symbolic_expression("floor(Abs(n-m)/2)*sign(n-m)")
+        p = _symbolic_shapes.parse_symbolic_expression("p")
+        k = _symbolic_shapes.parse_symbolic_expression("k")
+        a, b = p * trunc, p * k
+        if swap_sides:
+            a, b = b, a
+
+        reduced_a, reduced_b = _constraints._reduce_common_factor(a, b)
+        reduced, other = (reduced_b, reduced_a) if swap_sides else (reduced_a, reduced_b)
+        self.assertEqual(other, k)
+        self.assertNotIn(p, reduced.free_symbols)
+        self.assertFalse(reduced.has(sympy.Piecewise))
+        self.assertEqual(_symbolic_shapes.parse_symbolic_expression(str(reduced)), reduced)
+
+        dim = ir.SymbolicDim(str(reduced))
+        for n, m, expected in [(5, 2, 1), (2, 5, -1), (3, 3, 0), (6, 2, 2)]:
+            with self.subTest(n=n, m=m):
+                self.assertEqual(dim.evaluate({"n": n, "m": m}), expected)
 
     def test_reduction_drives_compound_replacement(self):
         # A reshape numel equality should yield the rewrite 2*floor(c/2) -> c.
